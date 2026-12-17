@@ -10,10 +10,12 @@
   <style>
     :root { --primary: #1a73e8; --danger: #d93025; --muted: #5f6368; --line: #dadce0; }
     * { box-sizing: border-box; }
+    [hidden] { display: none !important; } /* FullCalendar の display 指定より優先して隠す */
     html, body { height: 100%; }
     body { font-family: system-ui, -apple-system, "Hiragino Sans", "Noto Sans JP", sans-serif; margin: 0; padding: 16px; color: #202124; }
     .wrap { max-width: 960px; height: 100%; margin: 0 auto; display: flex; flex-direction: column; }
     .hint { font-size: 0.9em; color: var(--muted); margin: 0 0 12px; }
+    .hint.denied { font-size: 1.1em; color: #202124; margin-top: 40vh; text-align: center; word-break: auto-phrase; }
     #loading { font-size: 0.85em; margin-left: 8px; }
     #calendar { flex: 1; min-height: 480px; }
 
@@ -156,6 +158,31 @@
     const API_URL = 'https://script.google.com/macros/s/AKfycbxYn5HHKj0c4yi7O7iYaqueN2k6lKmLnoq-TwHclEfMu7MueYGiejPYqE77Ss6tgGjBEQ/exec';
 
     let CONFIG;  // 予約のルール（刻み・上限など）。起動時に API から受け取る
+
+    // ----- 合言葉（研究室のQRコードのURLの #k=… に入っている） -----
+    // # 以降はページを置いたサーバーに送られない。読み取ったら端末に覚えさせ、アドレス欄からは消す
+    const KEY_STORE = 'reservation.accessKey';
+    function readAccessKey() {
+      const m = /(?:^#|&)k=([^&]+)/.exec(location.hash);
+      if (m) {
+        const key = decodeURIComponent(m[1]);
+        try { localStorage.setItem(KEY_STORE, key); } catch (_) {}
+        history.replaceState(null, '', location.pathname + location.search);
+        return key;
+      }
+      try { return localStorage.getItem(KEY_STORE) || ''; } catch (_) { return ''; }
+    }
+    const ACCESS_KEY = readAccessKey();
+
+    // 合言葉がない・古いときは予約画面を出さずに案内だけ表示する
+    function showDenied(message) {
+      try { localStorage.removeItem(KEY_STORE); } catch (_) {}
+      document.querySelectorAll('dialog[open]').forEach(d => d.close());
+      $('loading').hidden = true;
+      $('calendar').hidden = true;
+      $('hint').textContent = message;
+      $('hint').parentElement.classList.add('denied');
+    }
     const MIN = 60 * 1000, HOUR = 60 * MIN, DAY = 24 * HOUR;
     const $ = id => document.getElementById(id);
 
@@ -177,8 +204,17 @@
       if (!res.ok) throw new Error(`サーバーに接続できませんでした（${res.status}）`);
       try { return await res.json(); } catch (_) { throw new Error('サーバーの応答を読み取れませんでした'); }
     }
-    const apiGet = params => fetch(`${API_URL}?${new URLSearchParams(params)}`).then(readJson);
-    const apiPost = body => fetch(API_URL, { method: 'POST', body: JSON.stringify(body) }).then(readJson);
+    function checkDenied(res) {
+      if (res && res.denied) {
+        showDenied(res.message);
+        throw new Error(res.message);
+      }
+      return res;
+    }
+    const apiGet = params => fetch(`${API_URL}?${new URLSearchParams({ ...params, key: ACCESS_KEY })}`)
+      .then(readJson).then(checkDenied);
+    const apiPost = body => fetch(API_URL, { method: 'POST', body: JSON.stringify({ ...body, key: ACCESS_KEY }) })
+      .then(readJson).then(checkDenied);
 
     const API = {
       getEvents: (start, end) => apiGet({ action: 'events', start, end }).then(res => {
@@ -288,12 +324,14 @@
 
     // ----- カレンダー -----
     document.addEventListener('DOMContentLoaded', async () => {
+      if (!ACCESS_KEY) { showDenied('研究室に掲示しているQRコードから開いてください。'); return; }
       $('loading').hidden = false;
       try {
         const res = await apiGet({ action: 'config' });
         if (!res.success) throw new Error(res.message);
         CONFIG = res.config;
       } catch (err) {
+        if ($('calendar').hidden) return; // 合言葉で断られた（案内は表示済み）
         $('loading').hidden = true;
         $('hint').textContent = '予約システムに接続できませんでした。時間をおいて再読み込みしてください。（' + err.message + '）';
         return;
@@ -338,7 +376,7 @@
         },
         // APIから予定を読み込む
         events: (info, success, failure) => run('getEvents', info.startStr, info.endStr).then(success, failure),
-        eventSourceFailure: err => toast('予約状況を読み込めませんでした: ' + err.message, true),
+        eventSourceFailure: err => { if (!$('calendar').hidden) toast('予約状況を読み込めませんでした: ' + err.message, true); },
         loading: isLoading => { $('loading').hidden = !isLoading; },
         eventClassNames: ({ event, isMirror }) => isMirror || event.display === 'background' ? [] : [
           event.end && event.end < new Date() ? 'is-past' : '',
