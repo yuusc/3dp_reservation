@@ -2,11 +2,13 @@
 <html lang="ja">
 <head>
   <meta charset="UTF-8">
+  <!-- 読み込めるのはこのサイトのファイルだけ・通信できるのは GAS だけ（万一の書き換えでも合言葉を外へ送れない） -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; font-src data:; img-src data:; connect-src https://script.google.com https://script.googleusercontent.com; base-uri 'none'; form-action 'none'">
+  <meta name="referrer" content="no-referrer">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>機械利用予約</title>
-  <script src="https://cdn.jsdelivr.net/npm/fullcalendar@6.1.15/index.global.min.js"></script>
-  <!-- 日本語ロケール（本体には含まれていないので別途読み込む） -->
-  <script src="https://cdn.jsdelivr.net/npm/@fullcalendar/core@6.1.15/locales/ja.global.min.js"></script>
+  <!-- FullCalendar 6.1.15 本体＋日本語ロケール（MIT License: fullcalendar-LICENSE.md）。外部のCDNに頼らず同じ場所に置く -->
+  <script src="./fullcalendar.min.js"></script>
   <style>
     :root { --primary: #1a73e8; --danger: #d93025; --muted: #5f6368; --line: #dadce0; }
     * { box-sizing: border-box; }
@@ -163,9 +165,9 @@
     // # 以降はページを置いたサーバーに送られない。読み取ったら端末に覚えさせ、アドレス欄からは消す
     const KEY_STORE = 'reservation.accessKey';
     function readAccessKey() {
-      const m = /(?:^#|&)k=([^&]+)/.exec(location.hash);
+      const m = /(?:^#|&)k=([0-9A-Za-z_-]+)/.exec(location.hash);
       if (m) {
-        const key = decodeURIComponent(m[1]);
+        const key = m[1];
         try { localStorage.setItem(KEY_STORE, key); } catch (_) {}
         history.replaceState(null, '', location.pathname + location.search);
         return key;
@@ -211,13 +213,11 @@
       }
       return res;
     }
-    const apiGet = params => fetch(`${API_URL}?${new URLSearchParams({ ...params, key: ACCESS_KEY })}`)
-      .then(readJson).then(checkDenied);
     const apiPost = body => fetch(API_URL, { method: 'POST', body: JSON.stringify({ ...body, key: ACCESS_KEY }) })
       .then(readJson).then(checkDenied);
 
     const API = {
-      getEvents: (start, end) => apiGet({ action: 'events', start, end }).then(res => {
+      getEvents: (start, end) => apiPost({ action: 'events', start, end }).then(res => {
         if (!res.success) throw new Error(res.message);
         return res.events;
       }),
@@ -327,7 +327,7 @@
       if (!ACCESS_KEY) { showDenied('研究室に掲示しているQRコードから開いてください。'); return; }
       $('loading').hidden = false;
       try {
-        const res = await apiGet({ action: 'config' });
+        const res = await apiPost({ action: 'config' });
         if (!res.success) throw new Error(res.message);
         CONFIG = res.config;
       } catch (err) {
