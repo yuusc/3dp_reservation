@@ -1,0 +1,617 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>機械利用予約</title>
+  <script src="https://cdn.jsdelivr.net/npm/fullcalendar@6.1.15/index.global.min.js"></script>
+  <!-- 日本語ロケール（本体には含まれていないので別途読み込む） -->
+  <script src="https://cdn.jsdelivr.net/npm/@fullcalendar/core@6.1.15/locales/ja.global.min.js"></script>
+  <style>
+    :root { --primary: #1a73e8; --danger: #d93025; --muted: #5f6368; --line: #dadce0; }
+    * { box-sizing: border-box; }
+    html, body { height: 100%; }
+    body { font-family: system-ui, -apple-system, "Hiragino Sans", "Noto Sans JP", sans-serif; margin: 0; padding: 16px; color: #202124; }
+    .wrap { max-width: 960px; height: 100%; margin: 0 auto; display: flex; flex-direction: column; }
+    .hint { font-size: 0.9em; color: var(--muted); margin: 0 0 12px; }
+    #loading { font-size: 0.85em; margin-left: 8px; }
+    #calendar { flex: 1; min-height: 480px; }
+
+    .fc .fc-toolbar { flex-wrap: wrap; gap: 8px; }
+    .fc .fc-toolbar-title { font-size: 1.25em; }
+    .fc .fc-add-button { background: var(--primary); border-color: var(--primary); }
+    .fc-v-event.is-other { background-color: #9aa0a6; border-color: #9aa0a6; } /* 管理者が直接入れた予定 */
+    .fc-event.is-past { opacity: 0.45; }
+    .fc .fc-timegrid-slot-label.is-half { color: #9aa0a6; font-size: 0.8em; }
+    .fc .fc-bg-event.pending-start { background: rgba(26,115,232,0.35); opacity: 1; }
+    .fc .fc-bg-event.pending-start .fc-event-title { color: #0b3d91; font-style: normal; font-weight: 600; margin: 2px 4px; white-space: nowrap; }
+    .fc .event-label { top: 0; }
+    .fc .fc-bg-event.preview { background: rgba(26,115,232,0.15); opacity: 1; }
+    .fc .fc-bg-event.preview.is-bad { background: rgba(217,48,37,0.18); }
+
+    /* マウスを乗せている枠と、その時刻 */
+    #hoverSlot { position: fixed; z-index: 5; pointer-events: none; border: 1px solid var(--primary); border-radius: 3px;
+                 background: rgba(26,115,232,0.10); color: var(--primary); font-size: 0.75em; font-weight: 600;
+                 padding: 0 4px; white-space: nowrap; overflow: hidden; display: flex; align-items: center; }
+    #hoverSlot[hidden] { display: none; }
+
+    /* ドラッグ中・タップ選択中の案内バー */
+    #guide { position: fixed; left: 12px; right: 12px; bottom: 16px; margin: 0 auto; width: fit-content; max-width: 640px; z-index: 6; display: flex; align-items: center; gap: 12px;
+             background: #fff; border-radius: 8px; box-shadow: 0 2px 12px rgba(0,0,0,0.25); padding: 10px 14px; }
+    #guide[hidden] { display: none; }
+    body.has-guide .wrap { padding-bottom: 96px; } /* タップ選択中は案内バーの分だけカレンダーを縮める */
+    #guideMain { font-weight: 600; }
+    #guideSub { font-size: 0.85em; color: var(--muted); }
+    #guideSub.bad { color: var(--danger); }
+    #guide button { flex-shrink: 0; padding: 6px 12px; }
+
+    dialog { border: none; border-radius: 10px; padding: 20px; width: min(360px, calc(100vw - 32px)); box-shadow: 0 4px 16px rgba(0,0,0,0.2); }
+    dialog::backdrop { background: rgba(0,0,0,0.4); }
+    dialog h3 { margin: 0 0 12px; }
+    .range { font-size: 0.95em; color: var(--muted); margin: 0 0 12px; }
+    .field { margin-bottom: 12px; }
+    .field label { display: block; font-size: 0.9em; margin-bottom: 4px; }
+    .field input, .field textarea { width: 100%; padding: 8px; font: inherit; border: 1px solid var(--line); border-radius: 6px; }
+    .field input.pin { width: 7em; letter-spacing: 0.3em; font-family: ui-monospace, Menlo, Consolas, monospace; }
+    .note { font-size: 0.85em; color: var(--muted); margin: 4px 0 12px; }
+    .note:empty, .error:empty { display: none; }
+    .error { color: var(--danger); font-size: 0.9em; margin: 4px 0 0; }
+    .actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+
+    button { padding: 8px 16px; font: inherit; border: 1px solid var(--line); border-radius: 6px; background: #fff; cursor: pointer; }
+    button.primary { background: var(--primary); border-color: var(--primary); color: #fff; }
+    button.danger { background: var(--danger); border-color: var(--danger); color: #fff; }
+    button:disabled { opacity: 0.6; cursor: default; }
+
+    .toast { position: fixed; left: 12px; right: 12px; top: 16px; margin: 0 auto; width: fit-content; max-width: 640px; background: #323232; color: #fff;
+             padding: 10px 16px; border-radius: 6px; font-size: 0.9em; opacity: 0; transition: opacity 0.2s; pointer-events: none; z-index: 10; }
+    .toast.show { opacity: 1; }
+    .toast.error { background: var(--danger); }
+
+    @media (max-width: 640px) {
+      body { padding: 8px; }
+      .fc .fc-toolbar-title { font-size: 1.05em; }
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <p class="hint"><span id="hint"></span><span id="loading" hidden>読み込み中…</span></p>
+    <div id="calendar"></div>
+  </div>
+
+  <!-- 予約入力 -->
+  <dialog id="reserveDialog">
+    <form id="reserveForm">
+      <h3>利用予約</h3>
+      <div class="field">
+        <label for="startAt">開始</label>
+        <input type="datetime-local" id="startAt" required>
+      </div>
+      <div class="field">
+        <label for="endAt">終了</label>
+        <input type="datetime-local" id="endAt" required>
+      </div>
+      <p class="note" id="duration"></p>
+      <div class="field">
+        <label for="userName">氏名（必須）</label>
+        <input type="text" id="userName" required maxlength="50" autocomplete="name" autofocus>
+      </div>
+      <div class="field">
+        <label for="userPin">取消用の暗証番号（数字4桁・必須）</label>
+        <input type="text" id="userPin" class="pin" required maxlength="4" inputmode="numeric" autocomplete="off">
+        <p class="note">予約を取り消すときに使います。自分で覚えやすい番号にしてください（銀行などの暗証番号は使わないでください）。</p>
+      </div>
+      <div class="field">
+        <label for="userNote">用途・備考</label>
+        <textarea id="userNote" rows="2" maxlength="500"></textarea>
+      </div>
+      <p class="error" id="reserveError"></p>
+      <div class="actions">
+        <button type="button" data-close>キャンセル</button>
+        <button type="submit" id="submitBtn" class="primary">予約する</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- 予約完了 -->
+  <dialog id="doneDialog">
+    <h3>予約を登録しました</h3>
+    <p class="range" id="doneRange"></p>
+    <p class="note">取り消すときは、カレンダーの予約をタップして、決めた暗証番号を入力してください。</p>
+    <div class="actions">
+      <button type="button" class="primary" data-close>閉じる</button>
+    </div>
+  </dialog>
+
+  <!-- 予約の詳細・取消（カレンダーでタップ） -->
+  <dialog id="detailDialog">
+    <form id="cancelForm">
+      <h3 id="detailTitle"></h3>
+      <p class="range" id="detailRange"></p>
+      <p class="note" id="detailNote"></p>
+      <div id="cancelArea">
+        <div class="field">
+          <label for="cancelPin">暗証番号（数字4桁）</label>
+          <input type="text" id="cancelPin" class="pin" maxlength="4" inputmode="numeric" autocomplete="off">
+        </div>
+        <p class="error" id="cancelError"></p>
+      </div>
+      <div class="actions">
+        <button type="button" data-close>閉じる</button>
+        <button type="submit" id="cancelBtn" class="danger">予約を取り消す</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div id="hoverSlot" hidden></div>
+  <div id="guide" hidden role="status">
+    <div><div id="guideMain"></div><div id="guideSub"></div></div>
+    <button type="button" id="guideCancel">やめる</button>
+  </div>
+  <div class="toast" id="toast" role="status"></div>
+
+  <script>
+    // ===== 設定：GAS の Web アプリの URL（デプロイ時に表示される …/exec） =====
+    const API_URL = 'https://script.google.com/macros/s/AKfycbxYn5HHKj0c4yi7O7iYaqueN2k6lKmLnoq-TwHclEfMu7MueYGiejPYqE77Ss6tgGjBEQ/exec';
+
+    let CONFIG;  // 予約のルール（刻み・上限など）。起動時に API から受け取る
+    const MIN = 60 * 1000, HOUR = 60 * MIN, DAY = 24 * HOUR;
+    const $ = id => document.getElementById(id);
+
+    let calendar;
+    let selectedEvent = null; // カレンダーでタップした予約
+    let draftLength = HOUR;   // 予約画面で開始を動かしたときに保つ長さ
+    let pendingStart = null;  // 「開始の枠 → 終了の枠」のタップ選択で、選んだ開始
+    let previewEnd = null;    // タップ選択中にマウスを乗せている枠の終わり
+    let guideError = '';      // タップ選択中のエラー
+    let dragSpan = null;      // ドラッグ中の範囲
+    let SLOT;
+    const HELPER_IDS = ['pendingStart', 'preview']; // 画面表示用の補助（予約ではない）
+    const isHelper = ev => HELPER_IDS.includes(ev.id);
+
+    // ----- GAS の API との通信 -----
+    // Googleのログイン情報を使わない通信なので、複数アカウントでログインしていても影響しない。
+    // POST は Content-Type を付けずに送る（付けるとブラウザの事前確認が入り、GAS は応答できない）
+    async function readJson(res) {
+      if (!res.ok) throw new Error(`サーバーに接続できませんでした（${res.status}）`);
+      try { return await res.json(); } catch (_) { throw new Error('サーバーの応答を読み取れませんでした'); }
+    }
+    const apiGet = params => fetch(`${API_URL}?${new URLSearchParams(params)}`).then(readJson);
+    const apiPost = body => fetch(API_URL, { method: 'POST', body: JSON.stringify(body) }).then(readJson);
+
+    const API = {
+      getEvents: (start, end) => apiGet({ action: 'events', start, end }).then(res => {
+        if (!res.success) throw new Error(res.message);
+        return res.events;
+      }),
+      createReservation: data => apiPost({ action: 'create', data }),
+      cancelReservation: (id, pin) => apiPost({ action: 'cancel', id, pin })
+    };
+    const run = (fn, ...args) => API[fn](...args);
+
+    // ----- 表示用ヘルパー -----
+    const pad = n => String(n).padStart(2, '0');
+    const fmtDate = d => d.toLocaleDateString('ja-JP', { month: 'numeric', day: 'numeric', weekday: 'short' });
+    const fmtTime = (d, isEnd) => (isEnd && d.getHours() === 0 && d.getMinutes() === 0)
+      ? '24:00' : `${d.getHours()}:${pad(d.getMinutes())}`;
+    function fmtRange(start, end) {
+      const lastDay = new Date(end.getTime() - 1);
+      return fmtDate(start) === fmtDate(lastDay)
+        ? `${fmtDate(start)} ${fmtTime(start)}〜${fmtTime(end, true)}`
+        : `${fmtDate(start)} ${fmtTime(start)}〜${fmtDate(end)} ${fmtTime(end)}`;
+    }
+    function fmtDuration(ms) {
+      const m = Math.round(ms / MIN);
+      const parts = [[Math.floor(m / 1440), '日'], [Math.floor(m % 1440 / 60), '時間'], [m % 60, '分']];
+      return parts.filter(([n]) => n).map(([n, u]) => n + u).join('') || '0分';
+    }
+    const limitText = h => h % 24 === 0 ? `${h / 24}日` : `${h}時間`;
+
+    // datetime-local 入力欄 ⇔ Date（端末のローカル時刻）
+    const toInputValue = d =>
+      `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+    function fromInputValue(v) {
+      const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/.exec(v || '');
+      return m ? new Date(m[1], m[2] - 1, m[3], m[4], m[5]) : new Date(NaN);
+    }
+
+    // 暗証番号：全角数字も半角に直す
+    const normalizePin = v => String(v || '').trim().replace(/[０-９]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xFEE0));
+    const isValidPin = pin => /^\d{4}$/.test(pin);
+
+    let toastTimer;
+    function toast(message, isError) {
+      const el = $('toast');
+      el.textContent = message;
+      el.className = 'toast show' + (isError ? ' error' : '');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => { el.className = 'toast'; }, 4000);
+    }
+
+    function setBusy(btn, busy, label) {
+      btn.disabled = busy;
+      if (busy) { btn.dataset.label = btn.textContent; btn.textContent = label; }
+      else if (btn.dataset.label) { btn.textContent = btn.dataset.label; }
+    }
+
+    // 前回の氏名を覚えておく（暗証番号は保存しない）
+    const NAME_KEY = 'reservation.name';
+    const loadName = () => { try { return localStorage.getItem(NAME_KEY) || ''; } catch (_) { return ''; } };
+    const saveName = name => { try { localStorage.setItem(NAME_KEY, name); } catch (_) {} };
+
+    // 予約できる範囲か（サーバー側でも同じ確認をしている）。問題なければ空文字
+    function rangeError(start, end) {
+      if (isNaN(start) || isNaN(end)) return '開始と終了の日時を入力してください。';
+      if (end <= start) return '終了は開始より後にしてください。';
+      if ([start, end].some(d => d.getMinutes() % CONFIG.slotMinutes || d.getSeconds())) {
+        return `時刻は${CONFIG.slotMinutes}分単位で指定してください。`;
+      }
+      const now = Date.now();
+      if (start.getTime() <= now - CONFIG.slotMinutes * MIN) return '過去の時間帯は予約できません。';
+      if (CONFIG.maxHours && end - start > CONFIG.maxHours * HOUR) return `1回の予約は${limitText(CONFIG.maxHours)}までです。`;
+      if (CONFIG.maxDaysAhead && start.getTime() > now + CONFIG.maxDaysAhead * DAY) {
+        return `予約できるのは${CONFIG.maxDaysAhead}日先までです。`;
+      }
+      return '';
+    }
+
+    // 読み込み済みの予定との重なり（最終判定はサーバー側）
+    function clashError(start, end) {
+      const clash = calendar.getEvents().some(ev => !isHelper(ev) && ev.start < end && (ev.end || ev.start) > start);
+      return clash ? '既存の予約と重なっています。' : '';
+    }
+
+    function buildHint() {
+      const limits = [];
+      if (CONFIG.maxHours) limits.push(`1回${limitText(CONFIG.maxHours)}まで`);
+      if (CONFIG.maxDaysAhead) limits.push(`${CONFIG.maxDaysAhead}日先まで`);
+      return '「開始の枠」→「終了の枠」の順にタップ（週をまたぐときは途中で ＞ を押す）、またはドラッグで予約できます' +
+        (limits.length ? `（${limits.join('・')}）` : '') + '。予約をタップすると取り消せます。';
+    }
+
+    // 「＋ 予約」の初期値：表示中の期間に今が含まれていれば次の区切り、そうでなければ表示初日の朝
+    function defaultRange() {
+      const view = calendar.view;
+      const now = new Date();
+      let start;
+      if (view.activeStart <= now && now < view.activeEnd) {
+        start = new Date(now);
+        start.setSeconds(0, 0);
+        start.setMinutes(Math.ceil(start.getMinutes() / CONFIG.slotMinutes) * CONFIG.slotMinutes);
+      } else {
+        start = new Date(view.activeStart);
+        start.setHours(CONFIG.scrollHour, 0, 0, 0);
+      }
+      return [start, new Date(start.getTime() + HOUR)];
+    }
+
+    // ----- カレンダー -----
+    document.addEventListener('DOMContentLoaded', async () => {
+      $('loading').hidden = false;
+      try {
+        const res = await apiGet({ action: 'config' });
+        if (!res.success) throw new Error(res.message);
+        CONFIG = res.config;
+      } catch (err) {
+        $('loading').hidden = true;
+        $('hint').textContent = '予約システムに接続できませんでした。時間をおいて再読み込みしてください。（' + err.message + '）';
+        return;
+      }
+      SLOT = CONFIG.slotMinutes * MIN;
+      $('hint').textContent = buildHint();
+      $('startAt').step = $('endAt').step = CONFIG.slotMinutes * 60;
+
+      calendar = new FullCalendar.Calendar($('calendar'), {
+        initialView: window.innerWidth < 640 ? 'timeGridDay' : 'timeGridWeek',
+        locale: 'ja',
+        height: '100%',
+        allDaySlot: false,
+        nowIndicator: true,
+        scrollTime: `${pad(CONFIG.scrollHour)}:00:00`,
+        selectable: true,
+        selectOverlap: ev => isHelper(ev),
+        selectMirror: true,
+        selectMinDistance: 5,      // 動かさずにクリックしたときはタップ選択として扱う
+        selectLongPressDelay: 300,
+        // ドラッグ中は範囲を案内バーに出す
+        selectAllow: ({ start, end }) => {
+          dragSpan = { start, end };
+          updateHover(null);
+          renderGuide();
+          return !rangeError(start, end);
+        },
+        unselect: () => { dragSpan = null; renderGuide(); },
+        dateClick: info => onSlotTap(info.date),
+        slotDuration: { minutes: CONFIG.slotMinutes },
+        slotLabelInterval: { minutes: CONFIG.slotMinutes },
+        slotLabelFormat: { hour: 'numeric', minute: '2-digit', hour12: false },
+        slotLabelClassNames: ({ date }) => date && date.getMinutes() ? ['is-half'] : [],
+        eventContent: renderEventContent,
+        customButtons: {
+          add: { text: '＋ 予約', click: () => openReserveDialog(...defaultRange()) }
+        },
+        headerToolbar: {
+          left: 'prev,next today',
+          center: 'title',
+          right: 'add timeGridWeek,timeGridDay'
+        },
+        // APIから予定を読み込む
+        events: (info, success, failure) => run('getEvents', info.startStr, info.endStr).then(success, failure),
+        eventSourceFailure: err => toast('予約状況を読み込めませんでした: ' + err.message, true),
+        loading: isLoading => { $('loading').hidden = !isLoading; },
+        eventClassNames: ({ event, isMirror }) => isMirror || event.display === 'background' ? [] : [
+          event.end && event.end < new Date() ? 'is-past' : '',
+          event.extendedProps.fromApp ? '' : 'is-other'
+        ].filter(Boolean),
+        select: info => { dragSpan = null; clearPending(); openReserveDialog(info.start, info.end); },
+        eventClick: ({ event }) => { if (event.display !== 'background') openDetailDialog(event); }
+      });
+      calendar.render();
+
+      // マウスを乗せている枠の時刻を表示（マウス操作の端末のみ）
+      $('calendar').addEventListener('mousemove', e => updateHover(slotAtPoint(e.clientX, e.clientY)));
+      $('calendar').addEventListener('mouseleave', () => updateHover(null));
+      document.addEventListener('scroll', () => updateHover(null), true);
+    });
+
+    // ----- 予定の表示（複数日にまたがる予約でも開始・終了が分かるように） -----
+    function renderEventContent(arg) {
+      if (arg.event.display === 'background') return true; // 既定の表示
+      const s = arg.event.start, e = arg.event.end || s;
+      const sameDay = fmtDate(s) === fmtDate(new Date(e.getTime() - 1));
+      const endText = sameDay ? fmtTime(e, true) : `${e.getMonth() + 1}/${e.getDate()} ${fmtTime(e)}`;
+      const time = arg.isStart ? `${fmtTime(s)}〜${endText}` : arg.isEnd ? `〜${fmtTime(e, true)}` : '';
+
+      const label = document.createElement('div');
+      label.className = 'fc-sticky event-label'; // スクロールしても予定の上端に見え続ける
+      if (time) {
+        const t = document.createElement('div');
+        t.className = 'fc-event-time';
+        t.textContent = time;
+        label.append(t);
+      }
+      const title = document.createElement('div');
+      title.className = 'fc-event-title';
+      title.textContent = arg.isMirror ? '' : arg.event.title;
+      label.append(title);
+      const frame = document.createElement('div');
+      frame.className = 'fc-event-main-frame';
+      frame.append(label);
+      return { domNodes: [frame] };
+    }
+
+    // ----- マウスを乗せている枠 -----
+    function slotAtPoint(x, y) {
+      const els = document.elementsFromPoint(x, y);
+      if (els.some(el => el.matches('.fc-event:not(.fc-bg-event)'))) return null; // 予約の上
+      const lane = els.find(el => el.matches('.fc-timegrid-slot-lane[data-time]'));
+      const col = els.find(el => el.matches('.fc-timegrid-col[data-date]'));
+      if (!lane || !col) return null;
+      const [y_, mo, d] = col.dataset.date.split('-').map(Number);
+      const [h, mi] = lane.dataset.time.split(':').map(Number);
+      return { start: new Date(y_, mo - 1, d, h, mi), lane, col };
+    }
+
+    function updateHover(slot) {
+      const box = $('hoverSlot');
+      if (!slot || dragSpan) { box.hidden = true; return; }
+      const c = slot.col.getBoundingClientRect(), l = slot.lane.getBoundingClientRect();
+      Object.assign(box.style, { left: c.left + 'px', top: l.top + 'px', width: c.width + 'px', height: l.height + 'px' });
+      const end = new Date(slot.start.getTime() + SLOT);
+      box.textContent = `${fmtTime(slot.start)}〜${fmtTime(end, true)}`;
+      box.hidden = false;
+      if (pendingStart) setPreviewEnd(slot.start >= pendingStart ? end : null);
+    }
+
+    // ----- 「開始の枠 → 終了の枠」のタップ選択（週・日をまたいで選べる） -----
+    function onSlotTap(slotStart) {
+      const slotEnd = new Date(slotStart.getTime() + SLOT);
+      if (!pendingStart || slotStart < pendingStart) {   // 1回目（開始より前をタップしたら開始を選び直し）
+        const error = rangeError(slotStart, slotEnd) || clashError(slotStart, slotEnd);
+        if (error) { toast(error, true); return; }
+        startPending(slotStart);
+        return;
+      }
+      const error = rangeError(pendingStart, slotEnd) || clashError(pendingStart, slotEnd);
+      if (error) { guideError = error; renderGuide(); return; }
+      const start = pendingStart;
+      clearPending();
+      openReserveDialog(start, slotEnd);
+    }
+
+    function setHelper(id, start, end, extra) {
+      const old = calendar.getEventById(id);
+      if (old) old.remove();
+      if (start) calendar.addEvent(Object.assign({ id, start, end, display: 'background' }, extra));
+    }
+
+    function startPending(start) {
+      pendingStart = start;
+      previewEnd = null;
+      guideError = '';
+      setHelper('preview', null);
+      setHelper('pendingStart', start, new Date(start.getTime() + SLOT),
+        { title: `開始 ${fmtTime(start)}`, classNames: ['pending-start'] });
+      renderGuide();
+      reserveGuideSpace(true);
+    }
+
+    function reserveGuideSpace(on) {
+      if (document.body.classList.contains('has-guide') === on) return;
+      document.body.classList.toggle('has-guide', on);
+      calendar.updateSize();
+    }
+
+    function clearPending() {
+      if (!pendingStart) return;
+      pendingStart = previewEnd = null;
+      guideError = '';
+      setHelper('pendingStart', null);
+      setHelper('preview', null);
+      renderGuide();
+      reserveGuideSpace(false);
+    }
+
+    function setPreviewEnd(end) {
+      if ((end && end.getTime()) === (previewEnd && previewEnd.getTime())) return;
+      previewEnd = end;
+      guideError = '';
+      const bad = end && (rangeError(pendingStart, end) || clashError(pendingStart, end));
+      setHelper('preview', end ? pendingStart : null, end, { classNames: ['preview'].concat(bad ? ['is-bad'] : []) });
+      renderGuide();
+    }
+
+    // 案内バー：ドラッグ中は範囲、タップ選択中は開始と次の操作を表示
+    function renderGuide() {
+      let main = '', sub = '', bad = false;
+      if (dragSpan) {
+        main = `${fmtRange(dragSpan.start, dragSpan.end)}（${fmtDuration(dragSpan.end - dragSpan.start)}）`;
+        sub = rangeError(dragSpan.start, dragSpan.end);
+        bad = Boolean(sub);
+      } else if (pendingStart) {
+        const previewError = previewEnd ? rangeError(pendingStart, previewEnd) || clashError(pendingStart, previewEnd) : '';
+        main = previewEnd
+          ? `${fmtRange(pendingStart, previewEnd)}（${fmtDuration(previewEnd - pendingStart)}）`
+          : `開始 ${fmtDate(pendingStart)} ${fmtTime(pendingStart)}`;
+        sub = guideError || previewError || '終了する枠をタップしてください（週をまたぐときは ＞ で次の週へ）';
+        bad = Boolean(guideError || previewError);
+      } else {
+        $('guide').hidden = true;
+        return;
+      }
+      $('guideMain').textContent = main;
+      $('guideSub').textContent = sub;
+      $('guideSub').classList.toggle('bad', bad);
+      $('guideCancel').hidden = !pendingStart || Boolean(dragSpan);
+      $('guide').hidden = false;
+    }
+
+    $('guideCancel').addEventListener('click', clearPending);
+    document.addEventListener('keydown', e => {
+      if (e.key === 'Escape' && !document.querySelector('dialog[open]')) clearPending();
+    });
+    document.addEventListener('pointerup', () => {
+      if (dragSpan) setTimeout(() => { dragSpan = null; renderGuide(); }, 0);
+    });
+
+    // 別タブから戻ったときに最新の状態に更新
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden && calendar) calendar.refetchEvents();
+    });
+
+    document.querySelectorAll('[data-close]').forEach(btn =>
+      btn.addEventListener('click', () => btn.closest('dialog').close()));
+
+    // ----- 予約 -----
+    function openReserveDialog(start, end) {
+      draftLength = end - start;
+      $('startAt').value = toInputValue(start);
+      $('endAt').value = toInputValue(end);
+      $('userName').value = loadName();
+      $('userPin').value = '';
+      $('userNote').value = '';
+      updateDraft();
+      $('reserveDialog').showModal();
+    }
+
+    const readDraft = () => [fromInputValue($('startAt').value), fromInputValue($('endAt').value)];
+
+    function updateDraft() {
+      const [start, end] = readDraft();
+      $('duration').textContent = end > start ? `${fmtRange(start, end)}（${fmtDuration(end - start)}）` : '';
+      $('reserveError').textContent = rangeError(start, end) || clashError(start, end);
+    }
+
+    // 開始を動かしたら長さを保ったまま終了も動かす
+    $('startAt').addEventListener('input', () => {
+      const start = fromInputValue($('startAt').value);
+      if (!isNaN(start)) $('endAt').value = toInputValue(new Date(start.getTime() + draftLength));
+      updateDraft();
+    });
+    $('endAt').addEventListener('input', () => {
+      const [start, end] = readDraft();
+      if (end > start) draftLength = end - start;
+      updateDraft();
+    });
+
+    // Esc キーで閉じた場合も含めて選択を解除
+    $('reserveDialog').addEventListener('close', () => calendar.unselect());
+
+    $('reserveForm').addEventListener('submit', async e => {
+      e.preventDefault();
+      const btn = $('submitBtn');
+      if (btn.disabled) return;
+
+      const [start, end] = readDraft();
+      const name = $('userName').value.trim();
+      const pin = normalizePin($('userPin').value);
+      const note = $('userNote').value.trim();
+      const error = rangeError(start, end) || clashError(start, end) ||
+        (!name ? '氏名を入力してください。' : '') ||
+        (!isValidPin(pin) ? '暗証番号は数字4桁で入力してください。' : '');
+      if (error) { $('reserveError').textContent = error; return; }
+
+      setBusy(btn, true, '登録中…');
+      try {
+        const res = await run('createReservation', {
+          start: start.toISOString(), end: end.toISOString(), name, pin, note
+        });
+        if (!res.success) { $('reserveError').textContent = res.message; return; }
+
+        saveName(name);
+        $('reserveDialog').close();
+        $('doneRange').textContent = `${fmtRange(start, end)}（${fmtDuration(end - start)}）`;
+        $('doneDialog').showModal();
+      } catch (err) {
+        $('reserveError').textContent = '通信エラー: ' + err.message;
+      } finally {
+        setBusy(btn, false);
+        calendar.refetchEvents(); // 失敗時も他の人の予約を反映させる
+      }
+    });
+
+    // ----- 詳細・取消 -----
+    function openDetailDialog(event) {
+      selectedEvent = event;
+      const fromApp = event.extendedProps.fromApp;
+      const ended = event.end && event.end < new Date();
+      const cancellable = fromApp && !ended;
+
+      $('detailTitle').textContent = event.title;
+      $('detailRange').textContent = fmtRange(event.start, event.end || event.start);
+      $('detailNote').textContent = !fromApp ? '管理者が登録した予定です。'
+        : ended ? '終了した予約です。'
+        : '取り消すときは、予約時に決めた暗証番号を入力してください。忘れた場合は管理者に連絡してください。';
+      $('cancelArea').hidden = !cancellable;
+      $('cancelBtn').hidden = !cancellable;
+      $('cancelPin').value = '';
+      $('cancelError').textContent = '';
+      $('detailDialog').showModal();
+      if (cancellable) $('cancelPin').focus();
+    }
+
+    $('cancelForm').addEventListener('submit', async e => {
+      e.preventDefault();
+      const btn = $('cancelBtn');
+      if (btn.disabled || btn.hidden || !selectedEvent) return;
+
+      const pin = normalizePin($('cancelPin').value);
+      if (!isValidPin(pin)) { $('cancelError').textContent = '暗証番号は数字4桁で入力してください。'; return; }
+
+      setBusy(btn, true, '取消中…');
+      try {
+        const res = await run('cancelReservation', selectedEvent.id, pin);
+        if (!res.success) { $('cancelError').textContent = res.message; return; }
+        $('detailDialog').close();
+        toast(res.message);
+        calendar.refetchEvents();
+      } catch (err) {
+        $('cancelError').textContent = '通信エラー: ' + err.message;
+      } finally {
+        setBusy(btn, false);
+      }
+    });
+  </script>
+</body>
+</html>
